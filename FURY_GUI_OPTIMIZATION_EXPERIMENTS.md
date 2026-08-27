@@ -167,3 +167,16 @@ The uncapped native demo was measured after all experiments against upstream `34
 | Optimization experiment branch | 3022.2 | 3040.6 | 0.331 ms |
 
 The observed application-level change was **+0.71% FPS** (about **-0.002 ms/frame**), which is small enough to be visually imperceptible and within normal run-to-run variance for this harness. The result is consistent with the scope of the retained changes: the demo has no `Painter::batch` callers, the tessellation reservation only accepts an entirely homogeneous rectangle stream while normal demo frames contain mixed geometry, viewport gating was rejected, and pointer/one-atom savings are nanosecond-scale portions of the complete frame. These experiments demonstrate local opportunities, not a material whole-demo speedup.
+
+## Whole-demo Painter batching adoption — rejected
+
+A follow-up candidate used `Painter::batch` in the common non-selectable, text-only `AtomLayout` painting path, submitting the frame and all text atoms under one layer lookup and `Context` write lock. Selectable text, images, and nested layouts retained the original path. Atom snapshot tests and integration tests passed before measurement.
+
+The no-batch release binary was preserved before rebuilding the candidate. Four order-balanced 8-second runs per binary used identical Immediate WGPU presentation, CPU affinity (CPUs 2-15), logging, and demo state; the first two one-second samples from each run were discarded.
+
+| Atom painting | Mean FPS | Median FPS | Frame time from mean |
+| --- | ---: | ---: | ---: |
+| Individual `Painter` calls | 2910.0 | 2961.9 | 0.344 ms |
+| `Painter::batch` | 2860.2 | 2855.1 | 0.350 ms |
+
+The candidate changed mean FPS by **-1.71%** and was slower in both order panels, so it was reverted. This application path generally batches only a frame and one text shape; the predicate, branching, and broader code-path changes do not justify amortizing two submissions. The original 32–4096-shape microbenchmark remains valid for genuinely large indexed batches, but it should not be generalized to ordinary one-atom widgets.
