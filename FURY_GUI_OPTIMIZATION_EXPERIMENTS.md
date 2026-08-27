@@ -141,6 +141,18 @@ Measured against an immediately preceding Criterion baseline on CPUs 2-15, 100 s
 
 Set equality replaced three sparse-map scans but did not measurably improve a complete stable pass. The membership-change regression includes dropping the stale `Focus` entries that upstream currently fails to prune, so it is partly the cost of corrected behavior rather than only the gate. Even so, the stable path does not justify another persistent membership snapshot. Revert the implementation and retain only these findings. The stale-focus cleanup should be evaluated separately as a correctness fix, not presented as an optimization.
 
-## Pending experiment 5: tessellation reservation
+## Experiment 5: conditional tessellation mesh reservation — accepted
 
-Evaluate reserving output primitive capacity before tessellation. Homogeneous simple-shape workloads cover predictable output at 32, 256, and 4096 shapes; heterogeneous nested workloads cover cases where a prepass cannot cheaply or reliably predict batching. Any prepass must remain bounded, avoid duplicating expensive tessellation work, and preserve clip/texture/callback primitive boundaries.
+For 32–4096 top-level rectangles sharing one positive clip rectangle and texture, the tessellator now processes the first shape normally and extrapolates its vertex/index counts to reserve the existing mesh's output buffers. The predictor performs no geometry work, rejects unsupported or heterogeneous input, and leaves all later shapes on the normal clip/texture/callback batching path. Reservation arithmetic is checked and fallible. A differential test verifies predictor rejection and exact mesh output against the unreserved path.
+
+The first candidate used one unified iterator path and regressed the 256-item rejection control by 4.1%. Keeping the original loop intact when the predictor returns `None` removed that regression. The final fixture uses 8×8-point filled rectangles, which remain strictly above the tessellator's thin-rectangle line-conversion threshold. Final Criterion results on CPUs 2-15, 100 samples per case:
+
+| Workload | No reservation | Conditional reservation | Change |
+| --- | ---: | ---: | ---: |
+| Homogeneous filled rectangles, 32 | 3.657 µs | 2.908 µs | **-18.84%** |
+| Homogeneous filled rectangles, 256 | 25.482 µs | 22.057 µs | **-12.93%** |
+| Homogeneous filled rectangles, 4096 | 396.74 µs | 352.87 µs | **-13.22%** |
+| Heterogeneous rejection, 32 | 6.517 µs | 5.730 µs | **-10.68%** |
+| Heterogeneous rejection, 256 | 45.149 µs | 45.734 µs | +1.01%, not significant (`p = 0.30`) |
+
+The accepted path improves all targeted homogeneous sizes with no statistically measurable regression in the larger rejection-path control. Retain.

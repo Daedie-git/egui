@@ -247,11 +247,11 @@ fn homogeneous_simple_shapes(count: usize) -> Vec<ClippedShape> {
     let clip_rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(1024.0));
     (0..count)
         .map(|index| {
-            let min = pos2((index % 64) as f32 * 2.0, (index / 64) as f32 * 2.0);
+            let min = pos2((index % 64) as f32 * 10.0, (index / 64) as f32 * 10.0);
             ClippedShape {
                 clip_rect,
                 shape: Shape::rect_filled(
-                    Rect::from_min_size(min, Vec2::splat(1.0)),
+                    Rect::from_min_size(min, Vec2::splat(8.0)),
                     0.0,
                     Color32::WHITE,
                 ),

@@ -2200,6 +2200,41 @@ impl Tessellator {
     }
 }
 
+const RECT_RESERVATION_MIN_SHAPES: usize = 32;
+const RECT_RESERVATION_MAX_SHAPES: usize = 4096;
+
+fn homogeneous_rect_count(shapes: &[ClippedShape]) -> Option<usize> {
+    if !(RECT_RESERVATION_MIN_SHAPES..=RECT_RESERVATION_MAX_SHAPES).contains(&shapes.len()) {
+        return None;
+    }
+
+    let first = shapes.first()?;
+    if !first.clip_rect.is_positive() || !matches!(first.shape, Shape::Rect(_)) {
+        return None;
+    }
+    let clip_rect = first.clip_rect;
+    let texture_id = first.shape.texture_id();
+    shapes
+        .iter()
+        .skip(1)
+        .all(|clipped_shape| {
+            clipped_shape.clip_rect == clip_rect
+                && matches!(clipped_shape.shape, Shape::Rect(_))
+                && clipped_shape.shape.texture_id() == texture_id
+        })
+        .then_some(shapes.len())
+}
+
+fn reserve_repeated_mesh_output(mesh: &mut Mesh, shape_count: usize) {
+    let remaining_shapes = shape_count - 1;
+    if let Some(additional_vertices) = mesh.vertices.len().checked_mul(remaining_shapes) {
+        let _ = mesh.vertices.try_reserve(additional_vertices);
+    }
+    if let Some(additional_indices) = mesh.indices.len().checked_mul(remaining_shapes) {
+        let _ = mesh.indices.try_reserve(additional_indices);
+    }
+}
+
 impl Tessellator {
     /// Turns [`Shape`]:s into sets of triangles.
     ///
@@ -2225,12 +2260,30 @@ impl Tessellator {
             self.parallel_tessellation_of_large_shapes(&mut shapes);
         }
 
+        let homogeneous_rect_count = homogeneous_rect_count(&shapes);
         let mut clipped_primitives: Vec<ClippedPrimitive> = Vec::default();
 
         {
             profiling::scope!("tessellate");
-            for clipped_shape in shapes {
-                self.tessellate_clipped_shape(clipped_shape, &mut clipped_primitives);
+            if let Some(shape_count) = homogeneous_rect_count {
+                let mut shapes = shapes.into_iter();
+                if let Some(first_shape) = shapes.next() {
+                    self.tessellate_clipped_shape(first_shape, &mut clipped_primitives);
+                    if let Some(ClippedPrimitive {
+                        primitive: Primitive::Mesh(mesh),
+                        ..
+                    }) = clipped_primitives.last_mut()
+                    {
+                        reserve_repeated_mesh_output(mesh, shape_count);
+                    }
+                }
+                for clipped_shape in shapes {
+                    self.tessellate_clipped_shape(clipped_shape, &mut clipped_primitives);
+                }
+            } else {
+                for clipped_shape in shapes {
+                    self.tessellate_clipped_shape(clipped_shape, &mut clipped_primitives);
+                }
             }
         }
 
@@ -2373,6 +2426,65 @@ fn test_tessellator() {
         .tessellate_shapes(clipped_shapes);
 
     assert_eq!(primitives.len(), 2);
+}
+
+#[test]
+fn homogeneous_rect_reservation_is_conservative_and_preserves_output() {
+    let clip_rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(1000.0));
+    let shapes = (0..64)
+        .map(|index| ClippedShape {
+            clip_rect,
+            shape: Shape::rect_filled(
+                Rect::from_min_size(pos2(index as f32 * 10.0, 0.0), Vec2::splat(8.0)),
+                0.0,
+                Color32::WHITE,
+            ),
+        })
+        .collect::<Vec<_>>();
+    let Shape::Rect(first_rect) = &shapes[0].shape else {
+        unreachable!();
+    };
+    assert!(
+        first_rect.rect.width() > 2.0 * TessellationOptions::default().feathering_size_in_pixels
+    );
+    assert_eq!(homogeneous_rect_count(&shapes), Some(shapes.len()));
+    assert_eq!(homogeneous_rect_count(&shapes[..31]), None);
+
+    let mut nested = shapes.clone();
+    nested[0].shape = Shape::Vec(vec![nested[0].shape.clone()]);
+    assert_eq!(homogeneous_rect_count(&nested), None);
+
+    let mut different_clip = shapes.clone();
+    different_clip[1].clip_rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(999.0));
+    assert_eq!(homogeneous_rect_count(&different_clip), None);
+
+    let font_tex_size = [1024, 1024];
+    let mut optimized = Tessellator::new(1.0, Default::default(), font_tex_size, vec![])
+        .tessellate_shapes(shapes.clone());
+    let mut reference_tessellator =
+        Tessellator::new(1.0, Default::default(), font_tex_size, vec![]);
+    let mut reference = Vec::new();
+    for shape in shapes {
+        reference_tessellator.tessellate_clipped_shape(shape, &mut reference);
+    }
+    reference.retain(|primitive| {
+        primitive.clip_rect.is_positive()
+            && match &primitive.primitive {
+                Primitive::Mesh(mesh) => !mesh.is_empty(),
+                Primitive::Callback(_) => true,
+            }
+    });
+
+    assert_eq!(optimized.len(), reference.len());
+    for (optimized, reference) in optimized.drain(..).zip(reference) {
+        assert_eq!(optimized.clip_rect, reference.clip_rect);
+        match (optimized.primitive, reference.primitive) {
+            (Primitive::Mesh(optimized), Primitive::Mesh(reference)) => {
+                assert_eq!(optimized, reference);
+            }
+            _ => panic!("expected matching mesh primitives"),
+        }
+    }
 }
 
 #[test]
