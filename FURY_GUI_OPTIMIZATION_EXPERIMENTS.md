@@ -127,9 +127,19 @@ Measured together with Criterion on CPUs 2-15, 100 samples per case:
 
 The raw `Context::graphics_mut` / `PaintList::add` control measured 370.87 ns, 3.050 µs, and 48.445 µs respectively. `Painter::extend` remains the fastest safe API when callers only append shapes, while `Painter::batch` provides most of the lock-amortization benefit for callers that need per-shape indices, replacement, or mixed add/set operations. Retain.
 
-## Pending experiment 4: viewport-memory pruning
+## Experiment 4: membership-gated viewport-memory pruning — rejected
 
-Investigate reducing repeated membership checks while retaining per-viewport interaction, area, and popup state. Measure stable one-viewport and many-viewport membership separately from a membership-changing pass. Ensure setup creates actual window/area state for each viewport before measuring pruning, and preserve root-viewport and removed-viewport semantics.
+The candidate cached the exact `ViewportIdSet` in `Memory` and only retained per-viewport maps when membership changed. The snapshot was skipped during persistence and initialized empty so the first post-deserialization pass could not retain stale non-root state. The change also pruned `focus`, correcting an existing omission alongside `areas`, `interactions`, and `popups`; a focused test verified stable membership, shrink, expansion, and all four maps.
+
+Measured against an immediately preceding Criterion baseline on CPUs 2-15, 100 samples per case:
+
+| Workload | Unconditional pruning | Membership gate | Change |
+| --- | ---: | ---: | ---: |
+| Stable root viewport | 1.475 µs | 1.476 µs | +0.47% |
+| Stable 32 viewports | 5.288 µs | 5.322 µs | -0.52% estimate, not significant (`p = 0.11`) |
+| Membership change 32→16 | 11.991 µs | 51.993 µs | +186.9% |
+
+Set equality replaced three sparse-map scans but did not measurably improve a complete stable pass. The membership-change regression includes dropping the stale `Focus` entries that upstream currently fails to prune, so it is partly the cost of corrected behavior rather than only the gate. Even so, the stable path does not justify another persistent membership snapshot. Revert the implementation and retain only these findings. The stale-focus cleanup should be evaluated separately as a correctness fix, not presented as an optimization.
 
 ## Pending experiment 5: tessellation reservation
 
