@@ -29,13 +29,10 @@ enum RunMode {
     Continuous,
 }
 
-/// Default for demo is Reactive since
-/// 1) We want to use minimal CPU
-/// 2) There are no external events that could invalidate the UI
-///    so there are no events to miss.
+/// Default to continuous repainting so frame-rate logging receives a sample every frame.
 impl Default for RunMode {
     fn default() -> Self {
-        Self::Reactive
+        Self::Continuous
     }
 }
 
@@ -48,19 +45,36 @@ pub struct BackendPanel {
     pub open: bool,
 
     #[cfg_attr(feature = "serde", serde(skip))]
-    // go back to [`RunMode::Reactive`] mode each time we start
+    // Go back to the default run mode each time we start.
     run_mode: RunMode,
 
     #[cfg_attr(feature = "serde", serde(skip))]
     frame_history: crate::frame_history::FrameHistory,
+
+    /// Last wall-clock time at which FPS and frame time were logged.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    fps_log_t: f64,
 
     egui_windows: EguiWindows,
 }
 
 impl BackendPanel {
     pub fn update(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
-        self.frame_history
-            .on_new_frame(ctx.input(|i| i.time), frame.info().cpu_usage);
+        let now = ctx.input(|i| i.time);
+        self.frame_history.on_new_frame(now, frame.info().cpu_usage);
+
+        if self.fps_log_t == 0.0 {
+            self.fps_log_t = now;
+        } else if now - self.fps_log_t >= 1.0 {
+            let fps = self.frame_history.fps();
+            let frame_time_ms = if fps.is_finite() && fps > 0.0 {
+                1000.0 / fps
+            } else {
+                0.0
+            };
+            log::info!("FPS: {fps:.1}, frametime: {frame_time_ms:.3} ms");
+            self.fps_log_t = now;
+        }
 
         match self.run_mode {
             RunMode::Continuous => {
@@ -134,11 +148,16 @@ impl BackendPanel {
                 .on_hover_text("Repaint everything each frame");
         });
 
+        let fps = self.frame_history.fps();
+        let frame_time_ms = if fps.is_finite() && fps > 0.0 {
+            1000.0 / fps
+        } else {
+            0.0
+        };
+        ui.label(format!("FPS: {fps:.1}, frametime: {frame_time_ms:.3} ms"));
+
         if self.run_mode == RunMode::Continuous {
-            ui.label(format!(
-                "Repainting the UI each frame. FPS: {:.1}",
-                self.frame_history.fps()
-            ));
+            ui.label("Repainting the UI each frame.");
         } else {
             ui.label("Only running UI code when there are animations or input.");
 
