@@ -156,3 +156,14 @@ The first candidate used one unified iterator path and regressed the 256-item re
 | Heterogeneous rejection, 256 | 45.149 µs | 45.734 µs | +1.01%, not significant (`p = 0.30`) |
 
 The accepted path improves all targeted homogeneous sizes with no statistically measurable regression in the larger rejection-path control. Retain.
+
+## Whole-demo validation
+
+The uncapped native demo was measured after all experiments against upstream `34b39d564` with the same Immediate WGPU presentation, one-frame surface latency, continuous repainting, logging filter, release profile, and CPU affinity (CPUs 2-15). Four alternating 8–10 second runs were collected per binary; the first two one-second samples from every run and the first clock-ramp baseline run were excluded.
+
+| Build | Mean FPS | Median FPS | Frame time from mean |
+| --- | ---: | ---: | ---: |
+| Upstream plus identical uncapped instrumentation | 3000.9 | 3004.5 | 0.333 ms |
+| Optimization experiment branch | 3022.2 | 3040.6 | 0.331 ms |
+
+The observed application-level change was **+0.71% FPS** (about **-0.002 ms/frame**), which is small enough to be visually imperceptible and within normal run-to-run variance for this harness. The result is consistent with the scope of the retained changes: the demo has no `Painter::batch` callers, the tessellation reservation only accepts an entirely homogeneous rectangle stream while normal demo frames contain mixed geometry, viewport gating was rejected, and pointer/one-atom savings are nanosecond-scale portions of the complete frame. These experiments demonstrate local opportunities, not a material whole-demo speedup.
