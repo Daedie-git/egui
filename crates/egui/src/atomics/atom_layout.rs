@@ -248,6 +248,14 @@ impl<'a> AtomLayout<'a> {
     /// clamped by `max_size`/`min_size`, exactly like [`Self::allocate`] does with
     /// [`Ui::available_size`].
     pub fn measure(self, ui: &Ui, available_size: Vec2) -> SizedAtomLayout<'a> {
+        self.measure_impl::<false>(ui, available_size)
+    }
+
+    fn measure_impl<const FORCE_GENERAL_PATH: bool>(
+        self,
+        ui: &Ui,
+        available_size: Vec2,
+    ) -> SizedAtomLayout<'a> {
         let Self {
             id,
             mut atoms,
@@ -323,6 +331,43 @@ impl<'a> AtomLayout<'a> {
         // the largest atom. `main_axis`/`cross_axis` index into a `Vec2` (0 = x, 1 = y).
         let (main_axis, cross_axis) = main_cross_axis(direction);
 
+        let align2 = align2.unwrap_or_else(|| {
+            Align2([ui.layout().horizontal_align(), ui.layout().vertical_align()])
+        });
+
+        if atoms.len() == 1 && !FORCE_GENERAL_PATH {
+            let item = atoms.into_iter().next().expect("atom count was checked");
+            let grow_count = usize::from(item.grow);
+            let sized = item.into_sized(ui, available_inner_size, Some(wrap_mode), fallback_font);
+            let size = sized.size;
+
+            let margin = frame.total_margin();
+            let inner_size = main_cross_vec(direction, size[main_axis], size[cross_axis]);
+            let outer_size = (inner_size + margin.sum()).at_least(min_size);
+            let intrinsic_size = (main_cross_vec(
+                direction,
+                sized.intrinsic_size[main_axis],
+                sized.intrinsic_size[cross_axis],
+            ) + margin.sum())
+            .at_least(min_size);
+
+            return SizedAtomLayout {
+                sized_atoms: vec![sized],
+                frame,
+                fallback_text_color,
+                id,
+                sense,
+                outer_size,
+                intrinsic_size,
+                grow_count,
+                inner_size,
+                align2,
+                gap,
+                direction,
+                selectable,
+            };
+        }
+
         let mut inner_main = 0.0;
 
         // intrinsic main / cross is the ideal size of the widget, e.g. the size where the
@@ -337,10 +382,6 @@ impl<'a> AtomLayout<'a> {
         let mut grow_count = 0;
 
         let mut shrink_item = None;
-
-        let align2 = align2.unwrap_or_else(|| {
-            Align2([ui.layout().horizontal_align(), ui.layout().vertical_align()])
-        });
 
         if atoms.len() > 1 {
             let gap_space = gap * (atoms.len() as f32 - 1.0);
@@ -785,5 +826,63 @@ impl<'a> Deref for AllocatedAtomLayout<'a> {
 impl DerefMut for AllocatedAtomLayout<'_> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.sized
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::AtomExt as _;
+
+    #[test]
+    fn one_atom_measurement_matches_general_path() {
+        crate::__run_test_ui(|ui| {
+            for direction in [Direction::LeftToRight, Direction::TopDown] {
+                for wrap_mode in [TextWrapMode::Extend, TextWrapMode::Wrap] {
+                    for (grow, shrink) in [(false, false), (true, true)] {
+                        let atom = "one atom with enough text to exercise wrapping"
+                            .atom_grow(grow)
+                            .atom_shrink(shrink);
+                        let layout = AtomLayout::new(atom)
+                            .id(Id::new("one_atom_measurement"))
+                            .frame(Frame::new().inner_margin(3))
+                            .sense(Sense::click_and_drag())
+                            .min_size(Vec2::new(31.0, 23.0))
+                            .max_size(Vec2::new(83.0, 57.0))
+                            .wrap_mode(wrap_mode)
+                            .align2(Align2::CENTER_CENTER)
+                            .direction(direction);
+
+                        let optimized = layout
+                            .clone()
+                            .measure_impl::<false>(ui, Vec2::new(96.0, 64.0));
+                        let general = layout.measure_impl::<true>(ui, Vec2::new(96.0, 64.0));
+                        assert_layouts_equal(&optimized, &general);
+                    }
+                }
+            }
+        });
+    }
+
+    fn assert_layouts_equal(a: &SizedAtomLayout<'_>, b: &SizedAtomLayout<'_>) {
+        assert_eq!(a.id, b.id);
+        assert_eq!(a.sense, b.sense);
+        assert_eq!(a.outer_size, b.outer_size);
+        assert_eq!(a.inner_size, b.inner_size);
+        assert_eq!(a.intrinsic_size, b.intrinsic_size);
+        assert_eq!(a.grow_count, b.grow_count);
+        assert_eq!(a.align2, b.align2);
+        assert_eq!(a.gap, b.gap);
+        assert_eq!(a.direction, b.direction);
+        assert_eq!(a.selectable, b.selectable);
+        assert_eq!(a.sized_atoms.len(), b.sized_atoms.len());
+
+        for (a, b) in a.sized_atoms.iter().zip(&b.sized_atoms) {
+            assert_eq!(a.id, b.id);
+            assert_eq!(a.size, b.size);
+            assert_eq!(a.intrinsic_size, b.intrinsic_size);
+            assert_eq!(a.is_grow(), b.is_grow());
+            assert_eq!(a.align, b.align);
+        }
     }
 }

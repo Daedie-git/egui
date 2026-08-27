@@ -96,9 +96,21 @@ Measured with Criterion on CPUs 2-15, 100 samples per case:
 
 The optimization removes event-count sensitivity from summary queries and also improves the empty-event path. Criterion reported `p < 0.05` with non-overlapping change intervals for both cases. Retain.
 
-## Pending experiment 2: atom layout
+## Experiment 2: one-atom layout specialization — mixed, retained for evaluation
 
-Investigate avoiding avoidable allocation and bookkeeping in `AtomLayout` for the common one-, two-, and four-atom paths. Compare ordinary text atoms and prelaid galleys to distinguish text layout cost from atom container/layout overhead. Preserve atom order, growth, shrinking, alignment, intrinsic sizing, and nested layout behavior.
+`AtomLayout::measure` now bypasses multi-atom gap, shrink-index, accumulation, and insertion bookkeeping when the layout contains exactly one atom. It deliberately retains `Vec` storage: an attempted `SmallVec<[Atom; 1]>` / `SmallVec<[SizedAtom; 1]>` variant grew `AtomLayout` from 136 to 304 bytes and `SizedAtomLayout` from 112 to 288 bytes, slowed two text atoms by 6.2%, and slowed four prelaid galleys by 21.7%, so that storage change was rejected. A differential unit test compares the specialized and general paths across direction, wrapping, grow, and shrink variants.
+
+Two fresh adjacent A/B pairs were collected in opposite orders on CPUs 2-15, with 100 Criterion samples per case. The one-atom improvement repeated in both orders; very short multi-atom cases were noisier:
+
+| Workload | Candidate change across A/B orders | Assessment |
+| --- | ---: | --- |
+| One text atom | **-6.4% to -8.3%** | Repeated improvement |
+| Two text atoms | -0.2% to +5.3% | Inconclusive/noisy |
+| Four text atoms | -1.2% to -0.4% | Approximately neutral |
+| One prelaid galley | **-22.4% to -24.6%** | Repeated improvement |
+| Four prelaid galleys | +3.2% to +13.8% | Repeated regression |
+
+The direct specialization preserves the original type sizes and strongly improves its intended one-atom workload, but code-layout effects regress the four-prelaid-galley case. Keep this implementation on the experiment branch for upstream evaluation rather than treating it as an unconditional win; do not combine it into a production change without representative application-level atom-count data.
 
 ## Pending experiment 3: painter submission
 
