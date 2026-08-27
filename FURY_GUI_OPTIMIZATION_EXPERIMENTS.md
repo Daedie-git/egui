@@ -67,6 +67,7 @@ For counts `32`, `256`, and `4096`, Criterion IDs are:
 
 - `painter_submission/<count>/repeated_add`
 - `painter_submission/<count>/extend`
+- `painter_submission/<count>/batch_add`
 - `painter_submission/<count>/graphics_mut_paint_list_add`
 
 ### Tessellation reservation
@@ -112,9 +113,19 @@ Two fresh adjacent A/B pairs were collected in opposite orders on CPUs 2-15, wit
 
 The direct specialization preserves the original type sizes and strongly improves its intended one-atom workload, but code-layout effects regress the four-prelaid-galley case. Keep this implementation on the experiment branch for upstream evaluation rather than treating it as an unconditional win; do not combine it into a production change without representative application-level atom-count data.
 
-## Pending experiment 3: painter submission
+## Experiment 3: scoped Painter submission — accepted
 
-Compare repeated `Painter::add`, the existing `Painter::extend`, and one scoped `Context::graphics_mut` operation that calls `PaintList::add`. Use the baseline to evaluate lock amortization and any bulk API design without changing clipping, opacity/fade transforms, returned shape indices, or layer ordering.
+`Painter::batch` now provides a `PainterBatch` scoped to one layer lookup and one `Context` write lock. Its `add`, `extend`, and `set` operations preserve the parent painter's clip rectangle, fade, opacity, no-op behavior, returned `ShapeIdx` values, and submission order. A differential test compares individual and batched output for normal, faded, partially transparent, fully transparent, and zero-opacity painters.
+
+Measured together with Criterion on CPUs 2-15, 100 samples per case:
+
+| Shapes | Repeated `Painter::add` | `Painter::batch` + `add` | Change | Existing `Painter::extend` |
+| ---: | ---: | ---: | ---: | ---: |
+| 32 | 774.81 ns | 460.57 ns | **-40.6%** | 373.09 ns |
+| 256 | 9.090 µs | 3.771 µs | **-58.5%** | 3.038 µs |
+| 4096 | 97.440 µs | 59.600 µs | **-38.8%** | 50.955 µs |
+
+The raw `Context::graphics_mut` / `PaintList::add` control measured 370.87 ns, 3.050 µs, and 48.445 µs respectively. `Painter::extend` remains the fastest safe API when callers only append shapes, while `Painter::batch` provides most of the lock-amortization benefit for callers that need per-shape indices, replacement, or mixed add/set operations. Retain.
 
 ## Pending experiment 4: viewport-memory pruning
 

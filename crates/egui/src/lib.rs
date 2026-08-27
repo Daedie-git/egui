@@ -481,7 +481,7 @@ pub use self::{
     layout::*,
     load::SizeHint,
     memory::{FocusDirection, Memory, Options, Theme, ThemePreference},
-    painter::Painter,
+    painter::{Painter, PainterBatch},
     plugin::Plugin,
     response::{InnerResponse, Response},
     sense::Sense,

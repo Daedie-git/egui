@@ -55,6 +55,20 @@ fn painter_submission(c: &mut Criterion) {
             );
         });
 
+        group.bench_function("batch_add", |b| {
+            b.iter_batched(
+                || reset_paint_list(&ctx, layer_id),
+                |()| {
+                    painter.batch(|batch| {
+                        for shape in &shapes {
+                            black_box(batch.add(shape.clone()));
+                        }
+                    });
+                },
+                BatchSize::SmallInput,
+            );
+        });
+
         group.bench_function("graphics_mut_paint_list_add", |b| {
             b.iter_batched(
                 || reset_paint_list(&ctx, layer_id),

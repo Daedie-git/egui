@@ -42,6 +42,66 @@ pub struct Painter {
     opacity_factor: f32,
 }
 
+/// Scoped access to one painter layer that amortizes the [`Context`] lock and layer lookup.
+///
+/// Created by [`Painter::batch`]. Shapes retain the parent painter's clipping, fading, and opacity.
+pub struct PainterBatch<'a> {
+    paint_list: &'a mut PaintList,
+    clip_rect: Rect,
+    fade_to_color: Option<Color32>,
+    opacity_factor: f32,
+}
+
+impl PainterBatch<'_> {
+    /// Add one shape and return its index in the paint list.
+    pub fn add(&mut self, shape: impl Into<Shape>) -> ShapeIdx {
+        if self.fade_to_color == Some(Color32::TRANSPARENT) || self.opacity_factor == 0.0 {
+            self.paint_list.add(self.clip_rect, Shape::Noop)
+        } else {
+            let mut shape = shape.into();
+            transform_shape(&mut shape, self.fade_to_color, self.opacity_factor);
+            self.paint_list.add(self.clip_rect, shape)
+        }
+    }
+
+    /// Add many shapes.
+    pub fn extend<I: IntoIterator<Item = Shape>>(&mut self, shapes: I) {
+        if self.fade_to_color == Some(Color32::TRANSPARENT) || self.opacity_factor == 0.0 {
+            return;
+        }
+        if self.fade_to_color.is_some() || self.opacity_factor < 1.0 {
+            let fade_to_color = self.fade_to_color;
+            let opacity_factor = self.opacity_factor;
+            let shapes = shapes.into_iter().map(move |mut shape| {
+                transform_shape(&mut shape, fade_to_color, opacity_factor);
+                shape
+            });
+            self.paint_list.extend(self.clip_rect, shapes);
+        } else {
+            self.paint_list.extend(self.clip_rect, shapes);
+        }
+    }
+
+    /// Modify an existing shape.
+    pub fn set(&mut self, idx: ShapeIdx, shape: impl Into<Shape>) {
+        if self.fade_to_color == Some(Color32::TRANSPARENT) {
+            return;
+        }
+        let mut shape = shape.into();
+        transform_shape(&mut shape, self.fade_to_color, self.opacity_factor);
+        self.paint_list.set(idx, self.clip_rect, shape);
+    }
+}
+
+fn transform_shape(shape: &mut Shape, fade_to_color: Option<Color32>, opacity_factor: f32) {
+    if let Some(fade_to_color) = fade_to_color {
+        tint_shape_towards(shape, fade_to_color);
+    }
+    if opacity_factor < 1.0 {
+        multiply_opacity(shape, opacity_factor);
+    }
+}
+
 impl Painter {
     /// Create a painter to a specific layer within a certain clip rectangle.
     pub fn new(ctx: Context, layer_id: LayerId, clip_rect: Rect) -> Self {
@@ -199,12 +259,22 @@ impl Painter {
     }
 
     fn transform_shape(&self, shape: &mut Shape) {
-        if let Some(fade_to_color) = self.fade_to_color {
-            tint_shape_towards(shape, fade_to_color);
-        }
-        if self.opacity_factor < 1.0 {
-            multiply_opacity(shape, self.opacity_factor);
-        }
+        transform_shape(shape, self.fade_to_color, self.opacity_factor);
+    }
+
+    /// Submit several operations while locking the [`Context`] and looking up the layer once.
+    ///
+    /// The scoped [`PainterBatch`] uses this painter's clipping, fading, and opacity settings.
+    /// Calling other methods that lock the same [`Context`] from `writer` can deadlock.
+    pub fn batch<R>(&self, writer: impl FnOnce(&mut PainterBatch<'_>) -> R) -> R {
+        self.paint_list(|paint_list| {
+            writer(&mut PainterBatch {
+                paint_list,
+                clip_rect: self.clip_rect,
+                fade_to_color: self.fade_to_color,
+                opacity_factor: self.opacity_factor,
+            })
+        })
     }
 
     /// It is up to the caller to make sure there is room for this.
@@ -566,4 +636,70 @@ fn multiply_opacity(shape: &mut Shape, opacity: f32) {
             *color = color.gamma_multiply(opacity);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::RawInput;
+
+    #[test]
+    fn batch_matches_individual_submission() {
+        let ctx = Context::default();
+        ctx.begin_pass(RawInput::default());
+        let layer_id = LayerId::background();
+        let clip_rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(100.0));
+
+        for (fade_to_color, opacity_factor) in [
+            (None, 1.0),
+            (Some(Color32::GRAY), 0.5),
+            (Some(Color32::TRANSPARENT), 1.0),
+            (None, 0.0),
+        ] {
+            let mut painter = Painter::new(ctx.clone(), layer_id, clip_rect);
+            painter.fade_to_color = fade_to_color;
+            painter.opacity_factor = opacity_factor;
+            let shapes = [
+                Shape::rect_filled(
+                    Rect::from_min_size(Pos2::new(1.0, 2.0), Vec2::splat(3.0)),
+                    0.0,
+                    Color32::RED,
+                ),
+                Shape::circle_filled(Pos2::new(5.0, 6.0), 2.0, Color32::BLUE),
+            ];
+            let replacement = Shape::circle_filled(Pos2::new(7.0, 8.0), 3.0, Color32::GREEN);
+
+            let first = painter.add(shapes[0].clone());
+            painter.extend([shapes[1].clone()]);
+            painter.set(first, replacement.clone());
+            let expected = ctx.graphics(|graphics| {
+                graphics
+                    .get(layer_id)
+                    .expect("the painter created its layer")
+                    .all_entries()
+                    .cloned()
+                    .collect::<Vec<_>>()
+            });
+
+            ctx.graphics_mut(|graphics| *graphics.entry(layer_id) = PaintList::default());
+            let first = painter.batch(|batch| {
+                let first = batch.add(shapes[0].clone());
+                batch.extend([shapes[1].clone()]);
+                batch.set(first, replacement);
+                first
+            });
+            assert_eq!(first, ShapeIdx(0));
+            let actual = ctx.graphics(|graphics| {
+                graphics
+                    .get(layer_id)
+                    .expect("the batch created its layer")
+                    .all_entries()
+                    .cloned()
+                    .collect::<Vec<_>>()
+            });
+            assert_eq!(actual, expected);
+
+            ctx.graphics_mut(|graphics| *graphics.entry(layer_id) = PaintList::default());
+        }
+    }
 }
