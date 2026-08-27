@@ -26,6 +26,40 @@ use crate::{
 /// See <https://github.com/emilk/egui/issues/7776>.
 const INVISIBLE_WINDOW_REPAINT_INTERVAL: Duration = Duration::from_millis(100);
 
+/// Immediate / mailbox / AutoNoVsync present modes, or glow `vsync: false`.
+fn event_loop_uncapped(native_options: &epi::NativeOptions) -> bool {
+    #[cfg(all(feature = "glow", feature = "wgpu_no_default_features"))]
+    {
+        return match native_options.renderer {
+            epi::Renderer::Glow => !native_options.glow_options.vsync,
+            epi::Renderer::Wgpu => !matches!(
+                native_options.wgpu_options.surface.present_mode,
+                egui_wgpu::wgpu::PresentMode::AutoVsync
+                    | egui_wgpu::wgpu::PresentMode::Fifo
+                    | egui_wgpu::wgpu::PresentMode::FifoRelaxed
+            ),
+        };
+    }
+    #[cfg(all(feature = "glow", not(feature = "wgpu_no_default_features")))]
+    {
+        return !native_options.glow_options.vsync;
+    }
+    #[cfg(all(feature = "wgpu_no_default_features", not(feature = "glow")))]
+    {
+        return !matches!(
+            native_options.wgpu_options.surface.present_mode,
+            egui_wgpu::wgpu::PresentMode::AutoVsync
+                | egui_wgpu::wgpu::PresentMode::Fifo
+                | egui_wgpu::wgpu::PresentMode::FifoRelaxed
+        );
+    }
+    #[cfg(not(any(feature = "glow", feature = "wgpu_no_default_features")))]
+    {
+        let _ = native_options;
+        false
+    }
+}
+
 // ----------------------------------------------------------------------------
 fn create_event_loop(native_options: &mut epi::NativeOptions) -> Result<EventLoop<UserEvent>> {
     #[cfg(target_os = "android")]
@@ -82,15 +116,24 @@ struct WinitAppWrapper<T: WinitApp> {
     winit_app: T,
     return_result: Result<(), crate::Error>,
     run_and_return: bool,
+    /// Paint as fast as possible. Skips waiting for the compositor frame callback
+    /// (Wayland vsync) which would cap FPS even with `PresentMode::Immediate`.
+    uncapped: bool,
+    checking_redraw: bool,
 }
 
 impl<T: WinitApp> WinitAppWrapper<T> {
-    fn new(winit_app: T, run_and_return: bool) -> Self {
+    fn new(winit_app: T, run_and_return: bool, uncapped: bool) -> Self {
+        if uncapped {
+            log::info!("Uncapped redraw: not waiting for compositor frame callbacks (vsync)");
+        }
         Self {
             windows_next_repaint_times: HashMap::default(),
             winit_app,
             return_result: Ok(()),
             run_and_return,
+            uncapped,
+            checking_redraw: false,
         }
     }
 
@@ -183,13 +226,21 @@ impl<T: WinitApp> WinitAppWrapper<T> {
             }
         }
 
-        self.check_redraw_requests(event_loop);
+        if self.checking_redraw {
+            if self.uncapped {
+                event_loop.set_control_flow(ControlFlow::Poll);
+            }
+        } else {
+            self.check_redraw_requests(event_loop);
+        }
     }
 
     fn check_redraw_requests(&mut self, event_loop: &ActiveEventLoop) {
+        self.checking_redraw = true;
         let now = Instant::now();
 
         let mut invisible_window_ids = Vec::new();
+        let mut due_uncapped = Vec::new();
 
         self.windows_next_repaint_times
             .retain(|window_id, repaint_time| {
@@ -205,6 +256,11 @@ impl<T: WinitApp> WinitAppWrapper<T> {
                     // See: https://github.com/emilk/egui/issues/5229
                     if is_invisible_or_minimized(&window) {
                         invisible_window_ids.push(*window_id);
+                    } else if self.uncapped {
+                        // Wayland only delivers `RedrawRequested` on the compositor
+                        // frame callback (vsync). Paint now and `Poll` so FPS is not capped.
+                        log::trace!("uncapped paint for {window_id:?}");
+                        due_uncapped.push(*window_id);
                     } else {
                         log::trace!("request_redraw for {window_id:?}");
                         // Don't switch to `ControlFlow::Poll` here. `request_redraw`
@@ -229,6 +285,11 @@ impl<T: WinitApp> WinitAppWrapper<T> {
             self.handle_event_result(event_loop, event_result);
         }
 
+        for window_id in due_uncapped {
+            let event_result = self.winit_app.run_ui_and_paint(event_loop, window_id);
+            self.handle_event_result(event_loop, event_result);
+        }
+
         // Throttle any already-scheduled repaints for invisible windows
         // to avoid busy-looping. If no repaint was requested by the app,
         // the window will simply sleep.
@@ -242,16 +303,21 @@ impl<T: WinitApp> WinitAppWrapper<T> {
             }
         }
 
-        // Always set an explicit, sleeping control flow. Previously we only set
-        // `WaitUntil` when a repaint was already scheduled, which meant that a
-        // `ControlFlow::Poll` set earlier was never undone once the last timed
-        // repaint had been consumed, leaving the loop spinning.
-        // See https://github.com/emilk/egui/issues/8326.
-        let next_repaint_time = self.windows_next_repaint_times.values().min().copied();
-        event_loop.set_control_flow(match next_repaint_time {
-            Some(next_repaint_time) => ControlFlow::WaitUntil(next_repaint_time),
-            None => ControlFlow::Wait,
-        });
+        if self.uncapped {
+            event_loop.set_control_flow(ControlFlow::Poll);
+        } else {
+            // Always set an explicit, sleeping control flow. Previously we only set
+            // `WaitUntil` when a repaint was already scheduled, which meant that a
+            // `ControlFlow::Poll` set earlier was never undone once the last timed
+            // repaint had been consumed, leaving the loop spinning.
+            // See https://github.com/emilk/egui/issues/8326.
+            let next_repaint_time = self.windows_next_repaint_times.values().min().copied();
+            event_loop.set_control_flow(match next_repaint_time {
+                Some(next_repaint_time) => ControlFlow::WaitUntil(next_repaint_time),
+                None => ControlFlow::Wait,
+            });
+        }
+        self.checking_redraw = false;
     }
 }
 
@@ -383,22 +449,30 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
 }
 
 #[cfg(not(target_os = "ios"))]
-fn run_and_return(event_loop: &mut EventLoop<UserEvent>, winit_app: impl WinitApp) -> Result {
+fn run_and_return(
+    event_loop: &mut EventLoop<UserEvent>,
+    winit_app: impl WinitApp,
+    uncapped: bool,
+) -> Result {
     use winit::platform::run_on_demand::EventLoopExtRunOnDemand as _;
 
     log::trace!("Entering the winit event loop (run_app_on_demand)…");
 
-    let mut app = WinitAppWrapper::new(winit_app, true);
+    let mut app = WinitAppWrapper::new(winit_app, true, uncapped);
     event_loop.run_app_on_demand(&mut app)?;
     log::debug!("eframe window closed");
     app.return_result
 }
 
-fn run_and_exit(event_loop: EventLoop<UserEvent>, winit_app: impl WinitApp) -> Result {
+fn run_and_exit(
+    event_loop: EventLoop<UserEvent>,
+    winit_app: impl WinitApp,
+    uncapped: bool,
+) -> Result {
     log::trace!("Entering the winit event loop (run_app)…");
 
     // When to repaint what window
-    let mut app = WinitAppWrapper::new(winit_app, false);
+    let mut app = WinitAppWrapper::new(winit_app, false, uncapped);
     event_loop.run_app(&mut app)?;
 
     log::debug!("winit event loop unexpectedly returned");
@@ -416,19 +490,21 @@ pub fn run_glow(
 ) -> Result {
     use super::glow_integration::GlowWinitApp;
 
+    let uncapped = event_loop_uncapped(&native_options);
+
     #[cfg(not(target_os = "ios"))]
     if native_options.run_and_return {
         return with_event_loop(native_options, |event_loop, native_options| {
             let glow_eframe =
                 GlowWinitApp::new(event_loop, app_name, native_options, egui_ctx, app_creator);
-            run_and_return(event_loop, glow_eframe)
+            run_and_return(event_loop, glow_eframe, uncapped)
         })?;
     }
 
     let event_loop = create_event_loop(&mut native_options)?;
     let glow_eframe =
         GlowWinitApp::new(&event_loop, app_name, native_options, egui_ctx, app_creator);
-    run_and_exit(event_loop, glow_eframe)
+    run_and_exit(event_loop, glow_eframe, uncapped)
 }
 
 #[cfg(feature = "glow")]
@@ -440,8 +516,9 @@ pub fn create_glow<'a>(
 ) -> impl ApplicationHandler<UserEvent> + 'a {
     use super::glow_integration::GlowWinitApp;
 
+    let uncapped = event_loop_uncapped(&native_options);
     let glow_eframe = GlowWinitApp::new(event_loop, app_name, native_options, None, app_creator);
-    WinitAppWrapper::new(glow_eframe, true)
+    WinitAppWrapper::new(glow_eframe, true, uncapped)
 }
 
 // ----------------------------------------------------------------------------
@@ -455,19 +532,21 @@ pub fn run_wgpu(
 ) -> Result {
     use super::wgpu_integration::WgpuWinitApp;
 
+    let uncapped = event_loop_uncapped(&native_options);
+
     #[cfg(not(target_os = "ios"))]
     if native_options.run_and_return {
         return with_event_loop(native_options, |event_loop, native_options| {
             let wgpu_eframe =
                 WgpuWinitApp::new(event_loop, app_name, native_options, egui_ctx, app_creator);
-            run_and_return(event_loop, wgpu_eframe)
+            run_and_return(event_loop, wgpu_eframe, uncapped)
         })?;
     }
 
     let event_loop = create_event_loop(&mut native_options)?;
     let wgpu_eframe =
         WgpuWinitApp::new(&event_loop, app_name, native_options, egui_ctx, app_creator);
-    run_and_exit(event_loop, wgpu_eframe)
+    run_and_exit(event_loop, wgpu_eframe, uncapped)
 }
 
 #[cfg(feature = "wgpu_no_default_features")]
@@ -479,8 +558,9 @@ pub fn create_wgpu<'a>(
 ) -> impl ApplicationHandler<UserEvent> + 'a {
     use super::wgpu_integration::WgpuWinitApp;
 
+    let uncapped = event_loop_uncapped(&native_options);
     let wgpu_eframe = WgpuWinitApp::new(event_loop, app_name, native_options, None, app_creator);
-    WinitAppWrapper::new(wgpu_eframe, true)
+    WinitAppWrapper::new(wgpu_eframe, true, uncapped)
 }
 
 // ----------------------------------------------------------------------------

@@ -117,6 +117,32 @@ impl Painter {
         let width = surface_state.width;
         let height = surface_state.height;
 
+        let caps = surface_state
+            .surface
+            .get_capabilities(&render_state.adapter);
+        let present_mode = if caps.present_modes.contains(&present_mode) {
+            present_mode
+        } else {
+            let fallback = [
+                wgpu::PresentMode::Immediate,
+                wgpu::PresentMode::Mailbox,
+                wgpu::PresentMode::AutoNoVsync,
+                wgpu::PresentMode::FifoRelaxed,
+                wgpu::PresentMode::Fifo,
+            ]
+            .into_iter()
+            .find(|mode| caps.present_modes.contains(mode))
+            .unwrap_or(present_mode);
+            log::warn!(
+                "Present mode {present_mode:?} not supported (available: {:?}); using {fallback:?}",
+                caps.present_modes
+            );
+            fallback
+        };
+        log::info!(
+            "Surface present_mode={present_mode:?} latency={desired_maximum_frame_latency:?}"
+        );
+
         let mut surf_config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format: render_state.target_format,

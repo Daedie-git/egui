@@ -60,6 +60,20 @@ fn main() {
         #[cfg(feature = "wgpu")]
         renderer: eframe::Renderer::Wgpu,
 
+        #[cfg(feature = "glow")]
+        glow_options: eframe::egui_glow::GlowConfiguration {
+            vsync: false,
+            ..Default::default()
+        },
+
+        #[cfg(feature = "wgpu")]
+        wgpu_options: eframe::WgpuConfiguration::default().with_surface_config(
+            eframe::SurfaceConfig {
+                present_mode: eframe::wgpu::PresentMode::Immediate,
+                desired_maximum_frame_latency: Some(1),
+            },
+        ),
+
         ..Default::default()
     };
 
