@@ -35,6 +35,7 @@ pub struct Button<'a> {
     frame_when_inactive: bool,
     min_size: Vec2,
     corner_radius: Option<CornerRadius>,
+    gap: Option<f32>,
     selected: Option<bool>,
     image_tint_follows_text_color: bool,
     limit_image_size: bool,
@@ -54,6 +55,7 @@ impl<'a> Button<'a> {
             frame_when_inactive: true,
             min_size: Vec2::ZERO,
             corner_radius: None,
+            gap: None,
             selected: None,
             image_tint_follows_text_color: false,
             limit_image_size: false,
@@ -273,9 +275,11 @@ impl<'a> Button<'a> {
     }
 
     /// Set the gap between atoms.
+    ///
+    /// Overrides the gap the theme picked.
     #[inline]
     pub fn gap(mut self, gap: f32) -> Self {
-        self.layout = self.layout.gap(gap);
+        self.gap = Some(gap);
         self
     }
 
@@ -297,6 +301,7 @@ impl<'a> Button<'a> {
             frame_when_inactive,
             mut min_size,
             corner_radius,
+            gap: gap_override,
             selected,
             image_tint_follows_text_color,
             limit_image_size,
@@ -333,7 +338,7 @@ impl<'a> Button<'a> {
             text_style,
         } = ui.widget_style(id, &classes);
 
-        layout = layout.fallback_gap(gap);
+        layout = layout.gap(gap_override.unwrap_or(gap));
 
         // The theme decides how small a button may get — unless it is a `small` one, which sizes
         // itself purely from its contents.
