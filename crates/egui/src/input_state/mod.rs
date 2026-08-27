@@ -958,18 +958,11 @@ pub(crate) enum PointerEvent {
     },
 }
 
-impl PointerEvent {
-    pub fn is_press(&self) -> bool {
-        matches!(self, Self::Pressed { .. })
-    }
+const _: () = assert!(NUM_POINTER_BUTTONS <= u8::BITS as usize);
 
-    pub fn is_release(&self) -> bool {
-        matches!(self, Self::Released { .. })
-    }
-
-    pub fn is_click(&self) -> bool {
-        matches!(self, Self::Released { click: Some(_), .. })
-    }
+#[inline]
+fn pointer_button_mask(button: PointerButton) -> u8 {
+    1 << button as u8
 }
 
 /// Mouse or touch state.
@@ -1060,6 +1053,12 @@ pub struct PointerState {
     /// All button events that occurred this frame
     pub(crate) pointer_events: Vec<PointerEvent>,
 
+    pressed_buttons: u8,
+    released_buttons: u8,
+    clicked_buttons: u8,
+    double_clicked_buttons: u8,
+    triple_clicked_buttons: u8,
+
     /// Input state management configuration.
     ///
     /// This gets copied from `egui::Options` at the start of each frame for convenience.
@@ -1087,6 +1086,11 @@ impl Default for PointerState {
             last_last_click_time: f64::NEG_INFINITY,
             last_move_time: f64::NEG_INFINITY,
             pointer_events: vec![],
+            pressed_buttons: 0,
+            released_buttons: 0,
+            clicked_buttons: 0,
+            double_clicked_buttons: 0,
+            triple_clicked_buttons: 0,
             options: Default::default(),
         }
     }
@@ -1101,6 +1105,11 @@ impl PointerState {
         self.options = options;
 
         self.pointer_events.clear();
+        self.pressed_buttons = 0;
+        self.released_buttons = 0;
+        self.clicked_buttons = 0;
+        self.double_clicked_buttons = 0;
+        self.triple_clicked_buttons = 0;
 
         let old_pos = self.latest_pos;
         self.interact_pos = self.latest_pos;
@@ -1153,6 +1162,7 @@ impl PointerState {
                             position: pos,
                             button,
                         });
+                        self.pressed_buttons |= pointer_button_mask(button);
                     } else {
                         // Released
                         let clicked = self.could_any_button_be_click();
@@ -1191,6 +1201,17 @@ impl PointerState {
                             None
                         };
 
+                        let button_mask = pointer_button_mask(button);
+                        self.released_buttons |= button_mask;
+                        if let Some(click) = &click {
+                            self.clicked_buttons |= button_mask;
+                            if click.is_double() {
+                                self.double_clicked_buttons |= button_mask;
+                            }
+                            if click.is_triple() {
+                                self.triple_clicked_buttons |= button_mask;
+                            }
+                        }
                         self.pointer_events
                             .push(PointerEvent::Released { click, button });
 
@@ -1365,27 +1386,27 @@ impl PointerState {
     ///
     /// This can sometimes return `true` even if `any_down() == false`
     /// because a press can be shorted than one frame.
+    #[inline]
     pub fn any_pressed(&self) -> bool {
-        self.pointer_events.iter().any(|event| event.is_press())
+        self.pressed_buttons != 0
     }
 
     /// Was any pointer button released (`down -> !down`) this frame?
+    #[inline]
     pub fn any_released(&self) -> bool {
-        self.pointer_events.iter().any(|event| event.is_release())
+        self.released_buttons != 0
     }
 
     /// Was the button given pressed this frame?
+    #[inline]
     pub fn button_pressed(&self, button: PointerButton) -> bool {
-        self.pointer_events
-            .iter()
-            .any(|event| matches!(event, &PointerEvent::Pressed{button: b, ..} if button == b))
+        self.pressed_buttons & pointer_button_mask(button) != 0
     }
 
     /// Was the button given released this frame?
+    #[inline]
     pub fn button_released(&self, button: PointerButton) -> bool {
-        self.pointer_events
-            .iter()
-            .any(|event| matches!(event, &PointerEvent::Released{button: b, ..} if button == b))
+        self.released_buttons & pointer_button_mask(button) != 0
     }
 
     /// Was the primary button pressed this frame?
@@ -1416,8 +1437,9 @@ impl PointerState {
     }
 
     /// Were there any type of click this frame?
+    #[inline]
     pub fn any_click(&self) -> bool {
-        self.pointer_events.iter().any(|event| event.is_click())
+        self.clicked_buttons != 0
     }
 
     /// Was the given pointer button given clicked this frame?
@@ -1426,36 +1448,21 @@ impl PointerState {
     /// a certain amount of time and distance from when and where it was pressed.
     ///
     /// Returns true on double- and triple- clicks too.
+    #[inline]
     pub fn button_clicked(&self, button: PointerButton) -> bool {
-        self.pointer_events
-            .iter()
-            .any(|event| matches!(event, &PointerEvent::Released { button: b, click: Some(_) } if button == b))
+        self.clicked_buttons & pointer_button_mask(button) != 0
     }
 
     /// Was the button given double clicked this frame?
+    #[inline]
     pub fn button_double_clicked(&self, button: PointerButton) -> bool {
-        self.pointer_events.iter().any(|event| {
-            matches!(
-                &event,
-                PointerEvent::Released {
-                    click: Some(click),
-                    button: b,
-                } if *b == button && click.is_double()
-            )
-        })
+        self.double_clicked_buttons & pointer_button_mask(button) != 0
     }
 
     /// Was the button given triple clicked this frame?
+    #[inline]
     pub fn button_triple_clicked(&self, button: PointerButton) -> bool {
-        self.pointer_events.iter().any(|event| {
-            matches!(
-                &event,
-                PointerEvent::Released {
-                    click: Some(click),
-                    button: b,
-                } if *b == button && click.is_triple()
-            )
-        })
+        self.triple_clicked_buttons & pointer_button_mask(button) != 0
     }
 
     /// Was the primary button clicked this frame?
@@ -1671,6 +1678,11 @@ impl PointerState {
             last_click_time,
             last_last_click_time,
             pointer_events,
+            pressed_buttons: _,
+            released_buttons: _,
+            clicked_buttons: _,
+            double_clicked_buttons: _,
+            triple_clicked_buttons: _,
             last_move_time,
             options: _,
         } = self;
@@ -1698,5 +1710,185 @@ impl PointerState {
         ui.label(format!("last_last_click_time: {last_last_click_time:#?}"));
         ui.label(format!("last_move_time: {last_move_time:#?}"));
         ui.label(format!("pointer_events: {pointer_events:?}"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BUTTONS: [PointerButton; NUM_POINTER_BUTTONS] = [
+        PointerButton::Primary,
+        PointerButton::Secondary,
+        PointerButton::Middle,
+        PointerButton::Extra1,
+        PointerButton::Extra2,
+    ];
+
+    fn pointer_button(button: PointerButton, pressed: bool, pos: Pos2) -> Event {
+        Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    fn begin_pass(state: PointerState, time: f64, events: Vec<Event>) -> PointerState {
+        let mut input = RawInput::default();
+        input.events = events;
+        state.begin_pass(time, &input, InputOptions::default())
+    }
+
+    fn assert_mask_queries_match_pointer_events(pointer: &PointerState) {
+        let any_pressed = pointer
+            .pointer_events
+            .iter()
+            .any(|event| matches!(event, PointerEvent::Pressed { .. }));
+        let any_released = pointer
+            .pointer_events
+            .iter()
+            .any(|event| matches!(event, PointerEvent::Released { .. }));
+        let any_click = pointer
+            .pointer_events
+            .iter()
+            .any(|event| matches!(event, PointerEvent::Released { click: Some(_), .. }));
+
+        assert_eq!(pointer.any_pressed(), any_pressed);
+        assert_eq!(pointer.any_released(), any_released);
+        assert_eq!(pointer.any_click(), any_click);
+
+        for button in BUTTONS {
+            let pressed = pointer.pointer_events.iter().any(|event| {
+                matches!(event, PointerEvent::Pressed { button: event_button, .. } if *event_button == button)
+            });
+            let released = pointer.pointer_events.iter().any(|event| {
+                matches!(event, PointerEvent::Released { button: event_button, .. } if *event_button == button)
+            });
+            let clicked = pointer.pointer_events.iter().any(|event| {
+                matches!(event, PointerEvent::Released { button: event_button, click: Some(_), } if *event_button == button)
+            });
+            let double_clicked = pointer.pointer_events.iter().any(|event| {
+                matches!(event, PointerEvent::Released { button: event_button, click: Some(click), } if *event_button == button && click.is_double())
+            });
+            let triple_clicked = pointer.pointer_events.iter().any(|event| {
+                matches!(event, PointerEvent::Released { button: event_button, click: Some(click), } if *event_button == button && click.is_triple())
+            });
+
+            assert_eq!(pointer.button_pressed(button), pressed);
+            assert_eq!(pointer.button_released(button), released);
+            assert_eq!(pointer.button_clicked(button), clicked);
+            assert_eq!(pointer.button_double_clicked(button), double_clicked);
+            assert_eq!(pointer.button_triple_clicked(button), triple_clicked);
+        }
+    }
+
+    #[test]
+    fn pointer_button_masks_match_idle_press_click_clone_and_reset() {
+        let pointer = PointerState::default();
+        assert_mask_queries_match_pointer_events(&pointer);
+
+        let pointer = begin_pass(
+            pointer,
+            -0.2,
+            vec![pointer_button(PointerButton::Extra2, false, Pos2::ZERO)],
+        );
+        assert_mask_queries_match_pointer_events(&pointer);
+        assert!(!pointer.any_click());
+
+        let pointer = begin_pass(pointer, -0.1, vec![]);
+        let pointer = begin_pass(
+            pointer,
+            0.0,
+            vec![pointer_button(PointerButton::Primary, true, Pos2::ZERO)],
+        );
+        assert_mask_queries_match_pointer_events(&pointer);
+
+        let pointer = begin_pass(
+            pointer,
+            0.1,
+            vec![pointer_button(PointerButton::Primary, false, Pos2::ZERO)],
+        );
+        assert_mask_queries_match_pointer_events(&pointer);
+        assert!(pointer.primary_clicked());
+
+        let cloned = pointer.clone();
+        assert_mask_queries_match_pointer_events(&cloned);
+
+        let pointer = begin_pass(pointer, 0.2, vec![]);
+        assert_mask_queries_match_pointer_events(&pointer);
+        assert!(!pointer.any_pressed());
+        assert!(!pointer.any_released());
+        assert!(!pointer.any_click());
+    }
+
+    #[test]
+    fn pointer_button_masks_match_double_and_triple_clicks() {
+        let mut pointer = PointerState::default();
+        for (press_time, release_time) in [(0.0, 0.01), (0.1, 0.11), (0.2, 0.21)] {
+            pointer = begin_pass(
+                pointer,
+                press_time,
+                vec![pointer_button(PointerButton::Primary, true, Pos2::ZERO)],
+            );
+            assert_mask_queries_match_pointer_events(&pointer);
+            pointer = begin_pass(
+                pointer,
+                release_time,
+                vec![pointer_button(PointerButton::Primary, false, Pos2::ZERO)],
+            );
+            assert_mask_queries_match_pointer_events(&pointer);
+        }
+
+        assert!(pointer.button_triple_clicked(PointerButton::Primary));
+        assert!(!pointer.button_double_clicked(PointerButton::Primary));
+    }
+
+    #[test]
+    fn pointer_button_masks_match_drag_and_multiple_buttons() {
+        let pointer = begin_pass(
+            PointerState::default(),
+            0.0,
+            vec![pointer_button(PointerButton::Primary, true, Pos2::ZERO)],
+        );
+        let pointer = begin_pass(
+            pointer,
+            0.1,
+            vec![
+                Event::PointerMoved(Pos2::new(100.0, 100.0)),
+                pointer_button(PointerButton::Primary, false, Pos2::new(100.0, 100.0)),
+            ],
+        );
+        assert_mask_queries_match_pointer_events(&pointer);
+        assert!(!pointer.any_click());
+
+        let pointer = begin_pass(
+            pointer,
+            0.2,
+            vec![
+                pointer_button(PointerButton::Secondary, true, Pos2::ZERO),
+                pointer_button(PointerButton::Middle, true, Pos2::ZERO),
+                pointer_button(PointerButton::Extra1, true, Pos2::ZERO),
+            ],
+        );
+        assert_mask_queries_match_pointer_events(&pointer);
+        assert!(pointer.button_down(PointerButton::Secondary));
+        assert!(pointer.button_down(PointerButton::Middle));
+        assert!(pointer.button_down(PointerButton::Extra1));
+
+        let pointer = begin_pass(
+            pointer,
+            0.3,
+            vec![
+                Event::PointerMoved(Pos2::new(100.0, 100.0)),
+                pointer_button(PointerButton::Secondary, false, Pos2::new(100.0, 100.0)),
+                pointer_button(PointerButton::Middle, false, Pos2::new(100.0, 100.0)),
+                pointer_button(PointerButton::Extra1, false, Pos2::new(100.0, 100.0)),
+            ],
+        );
+        assert_mask_queries_match_pointer_events(&pointer);
+        assert!(!pointer.button_down(PointerButton::Secondary));
+        assert!(!pointer.button_down(PointerButton::Middle));
+        assert!(!pointer.button_down(PointerButton::Extra1));
     }
 }

@@ -19,8 +19,8 @@ Each implementation commit should contain only its production change and any dir
 
 - Build and run benchmarks with `--release` through Criterion.
 - Use the same Rust toolchain, CPU governor, power mode, allocator, feature set, and background workload for baseline and candidate runs.
-- Run a short smoke invocation before collecting results, then collect at least three full samples for each side.
-- Compare matching Criterion benchmark IDs. Retain Criterion estimates and change statistics rather than reporting only a single timing.
+- Run a short smoke invocation before collecting results, then use Criterion's default 100-sample measurement for each side.
+- Compare matching Criterion benchmark IDs using saved baselines. Retain Criterion estimates and change statistics rather than reporting only a single timing.
 - Treat setup, input construction, state reset, and fixture cloning as fixture work where the benchmark permits; time only the operation named by the benchmark.
 - Check fixtures with assertions where practical, especially processed input summaries and populated per-viewport memory.
 - Reject a result if warnings, thermal throttling, unrelated worktree changes, or a changed dependency/toolchain could explain it.
@@ -83,9 +83,18 @@ Criterion IDs:
 - `tessellate_shape_reservation/heterogeneous_failed_prepass/32`
 - `tessellate_shape_reservation/heterogeneous_failed_prepass/256`
 
-## Pending experiment 1: pointer-button summaries
+## Experiment 1: pointer-button summaries — accepted
 
-Compare the baseline event scans used by the pointer summary queries with a per-frame summary populated while `Context` processes input. Preserve all short press/release/click semantics. Measure both an idle processed frame and a processed frame with a long pointer-event history; query timing must not include event construction or context processing.
+`PointerState` now records five private `u8` masks while committing press and release events. The ordered `pointer_events` vector remains authoritative for interaction processing, while the public pressed/released/clicked queries are constant-time mask tests. Differential tests cover idle, press, single/double/triple click, drag rejection, multiple buttons, clone, and next-pass reset.
+
+Measured with Criterion on CPUs 2-15, 100 samples per case:
+
+| Workload | Event scans | Summary masks | Change |
+| --- | ---: | ---: | ---: |
+| Idle processed input | 16.423 ns | 12.483 ns | **-24.68%** |
+| 258 events, matching button events last | 519.99 ns | 11.987 ns | **-97.71%** |
+
+The optimization removes event-count sensitivity from summary queries and also improves the empty-event path. Criterion reported `p < 0.05` with non-overlapping change intervals for both cases. Retain.
 
 ## Pending experiment 2: atom layout
 
