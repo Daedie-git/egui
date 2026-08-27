@@ -1,8 +1,8 @@
-use criterion::{Criterion, criterion_group, criterion_main};
+use criterion::{BatchSize, Criterion, Throughput, criterion_group, criterion_main};
 
 use epaint::{
     ClippedShape, Color32, Mesh, PathStroke, Pos2, Rect, Shape, Stroke, TessellationOptions,
-    Tessellator, TextureAtlas, Vec2, pos2, tessellator::Path,
+    Tessellator, TextureAtlas, TextureId, Vec2, pos2, tessellator::Path,
 };
 
 use core::hint::black_box;
@@ -233,6 +233,92 @@ fn thin_large_line_uv(c: &mut Criterion) {
     });
 }
 
+fn benchmark_tessellator() -> Tessellator {
+    let atlas = TextureAtlas::new([4096, 256], Default::default());
+    Tessellator::new(
+        2.0,
+        TessellationOptions::default(),
+        atlas.size(),
+        atlas.prepared_discs(),
+    )
+}
+
+fn homogeneous_simple_shapes(count: usize) -> Vec<ClippedShape> {
+    let clip_rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(1024.0));
+    (0..count)
+        .map(|index| {
+            let min = pos2((index % 64) as f32 * 2.0, (index / 64) as f32 * 2.0);
+            ClippedShape {
+                clip_rect,
+                shape: Shape::rect_filled(
+                    Rect::from_min_size(min, Vec2::splat(1.0)),
+                    0.0,
+                    Color32::WHITE,
+                ),
+            }
+        })
+        .collect()
+}
+
+fn heterogeneous_failed_prepass_shapes(count: usize) -> Vec<ClippedShape> {
+    (0..count)
+        .map(|index| {
+            let min = pos2((index % 32) as f32 * 3.0, (index / 32) as f32 * 3.0);
+            let rect = Rect::from_min_size(min, Vec2::splat(2.0));
+            let clip_rect = rect.expand(16.0 + (index % 3) as f32);
+            let mut mesh = Mesh::with_texture(TextureId::Managed((index % 4) as u64));
+            mesh.add_rect_with_uv(
+                rect,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+            ClippedShape {
+                clip_rect,
+                shape: Shape::Vec(vec![
+                    Shape::circle_filled(rect.center(), 1.0, Color32::LIGHT_BLUE),
+                    Shape::mesh(mesh),
+                    Shape::line_segment(
+                        [rect.left_top(), rect.right_bottom()],
+                        Stroke::new(1.0, Color32::RED),
+                    ),
+                ]),
+            }
+        })
+        .collect()
+}
+
+fn tessellate_shape_reservation_workloads(c: &mut Criterion) {
+    let mut group = c.benchmark_group("tessellate_shape_reservation");
+
+    for count in [32, 256, 4096] {
+        let shapes = homogeneous_simple_shapes(count);
+        let mut tessellator = benchmark_tessellator();
+        group.throughput(Throughput::Elements(count as u64));
+        group.bench_function(format!("homogeneous_simple/{count}"), |b| {
+            b.iter_batched(
+                || shapes.clone(),
+                |shapes| black_box(tessellator.tessellate_shapes(shapes)),
+                BatchSize::SmallInput,
+            );
+        });
+    }
+
+    for count in [32, 256] {
+        let shapes = heterogeneous_failed_prepass_shapes(count);
+        let mut tessellator = benchmark_tessellator();
+        group.throughput(Throughput::Elements(count as u64));
+        group.bench_function(format!("heterogeneous_failed_prepass/{count}"), |b| {
+            b.iter_batched(
+                || shapes.clone(),
+                |shapes| black_box(tessellator.tessellate_shapes(shapes)),
+                BatchSize::SmallInput,
+            );
+        });
+    }
+
+    group.finish();
+}
+
 fn rgba_values() -> [[u8; 4]; 1000] {
     core::array::from_fn(|i| [5, 7, 11, 13].map(|m| (i * m) as u8))
 }
@@ -286,6 +372,7 @@ criterion_group!(
     thick_large_line_uv,
     thin_line_uv,
     thin_large_line_uv,
+    tessellate_shape_reservation_workloads,
     from_rgba_unmultiplied_0,
     from_rgba_unmultiplied_other,
     from_rgba_unmultiplied_255,

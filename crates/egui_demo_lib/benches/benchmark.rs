@@ -1,10 +1,15 @@
 use core::fmt::Write as _;
+use std::hint::black_box;
+use std::sync::Arc;
 
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 
 use egui::epaint::TextShape;
 use egui::load::SizedTexture;
-use egui::{Button, Id, RichText, TextureId, Ui, UiBuilder, Vec2};
+use egui::{
+    Area, Atom, AtomKind, AtomLayout, Button, Context, Id, IntoSizedResult, RawInput, RichText,
+    SizedAtomKind, TextureId, Ui, UiBuilder, Vec2, ViewportId, ViewportInfo,
+};
 use egui_demo_lib::LOREM_IPSUM_LONG;
 use rand::RngExt as _;
 
@@ -18,9 +23,71 @@ fn create_benchmark_ui(ctx: &egui::Context) -> Ui {
     Ui::new(ctx.clone(), Id::new("clashing_id"), UiBuilder::new())
 }
 
-pub fn criterion_benchmark(c: &mut Criterion) {
-    use egui::RawInput;
+fn prelaid_text_atom(galley: Arc<egui::Galley>) -> Atom<'static> {
+    Atom::from(AtomKind::closure(move |_, _| IntoSizedResult {
+        intrinsic_size: galley.intrinsic_size(),
+        sized: SizedAtomKind::Text(galley),
+    }))
+}
 
+fn viewport_ids(count: usize) -> Vec<ViewportId> {
+    assert!(count > 0);
+    core::iter::once(ViewportId::ROOT)
+        .chain((1..count).map(|index| ViewportId::from_hash_of(("benchmark_viewport", index))))
+        .collect()
+}
+
+fn viewport_input(viewport_ids: &[ViewportId], viewport_id: ViewportId) -> RawInput {
+    RawInput {
+        viewport_id,
+        viewports: viewport_ids
+            .iter()
+            .copied()
+            .map(|id| (id, ViewportInfo::default()))
+            .collect(),
+        ..Default::default()
+    }
+}
+
+fn populate_viewport_memory(viewport_ids: &[ViewportId]) -> Context {
+    let ctx = Context::default();
+    ctx.set_embed_viewports(false);
+    for &viewport_id in viewport_ids {
+        let output = ctx.run_ui(viewport_input(viewport_ids, viewport_id), |ui| {
+            Area::new(Id::new("viewport_benchmark_area")).show(ui.ctx(), |_| {});
+        });
+        output.drop_without_applying_deltas();
+        assert!(
+            !ctx.memory(|memory| memory.areas().visible_layer_ids().is_empty()),
+            "the benchmark must populate area memory for every viewport"
+        );
+    }
+    ctx
+}
+
+fn retain_viewports_from_root(
+    ctx: &Context,
+    all_viewports: &[ViewportId],
+    retained: &[ViewportId],
+) {
+    let output = ctx.run_ui(viewport_input(all_viewports, ViewportId::ROOT), |ui| {
+        for &viewport_id in &retained[1..] {
+            ui.ctx().show_viewport_deferred(
+                viewport_id,
+                Default::default(),
+                |_ui, _viewport_class| {},
+            );
+        }
+    });
+    output.drop_without_applying_deltas();
+}
+
+fn run_empty_pass(ctx: &Context, input: RawInput) {
+    let output = ctx.run_ui(input, |_| {});
+    output.drop_without_applying_deltas();
+}
+
+pub fn criterion_benchmark(c: &mut Criterion) {
     {
         let ctx = egui::Context::default();
         let mut demo_windows = egui_demo_lib::DemoWindows::default();
@@ -144,6 +211,78 @@ pub fn criterion_benchmark(c: &mut Criterion) {
     }
 
     {
+        let ctx = Context::default();
+        let output = ctx.run_ui(RawInput::default(), |ui| {
+            let available_size = Vec2::new(512.0, 64.0);
+            let mut group = c.benchmark_group("atom_layout");
+
+            group.bench_function("text_atoms/one", |b| {
+                b.iter_batched_ref(
+                    || create_benchmark_ui(ui),
+                    |ui| black_box(AtomLayout::new("one").measure(ui, available_size)),
+                    BatchSize::LargeInput,
+                );
+            });
+            group.bench_function("text_atoms/two", |b| {
+                b.iter_batched_ref(
+                    || create_benchmark_ui(ui),
+                    |ui| black_box(AtomLayout::new(("one", "two")).measure(ui, available_size)),
+                    BatchSize::LargeInput,
+                );
+            });
+            group.bench_function("text_atoms/four", |b| {
+                b.iter_batched_ref(
+                    || create_benchmark_ui(ui),
+                    |ui| {
+                        black_box(
+                            AtomLayout::new(("one", "two", "three", "four"))
+                                .measure(ui, available_size),
+                        )
+                    },
+                    BatchSize::LargeInput,
+                );
+            });
+
+            let galley = ui.painter().layout_no_wrap(
+                "prelaid".to_owned(),
+                egui::FontId::default(),
+                egui::Color32::WHITE,
+            );
+            group.bench_function("prelaid_galleys/one", |b| {
+                b.iter_batched_ref(
+                    || create_benchmark_ui(ui),
+                    |ui| {
+                        black_box(
+                            AtomLayout::new(prelaid_text_atom(galley.clone()))
+                                .measure(ui, available_size),
+                        )
+                    },
+                    BatchSize::LargeInput,
+                );
+            });
+            group.bench_function("prelaid_galleys/four", |b| {
+                b.iter_batched_ref(
+                    || create_benchmark_ui(ui),
+                    |ui| {
+                        black_box(
+                            AtomLayout::new((
+                                prelaid_text_atom(galley.clone()),
+                                prelaid_text_atom(galley.clone()),
+                                prelaid_text_atom(galley.clone()),
+                                prelaid_text_atom(galley.clone()),
+                            ))
+                            .measure(ui, available_size),
+                        )
+                    },
+                    BatchSize::LargeInput,
+                );
+            });
+            group.finish();
+        });
+        output.drop_without_applying_deltas();
+    }
+
+    {
         let ctx = egui::Context::default();
         ctx.begin_pass(RawInput::default());
 
@@ -164,6 +303,42 @@ pub fn criterion_benchmark(c: &mut Criterion) {
         });
 
         // Don't call `end_pass` to not have to drain the huge paint list
+    }
+
+    {
+        let mut group = c.benchmark_group("viewport_memory_pruning");
+
+        for count in [1, 32] {
+            let viewport_ids = viewport_ids(count);
+            let ctx = populate_viewport_memory(&viewport_ids);
+            let active_viewport = *viewport_ids.last().expect("viewport list is non-empty");
+            group.bench_function(format!("stable/{count}"), |b| {
+                b.iter_batched(
+                    || viewport_input(&viewport_ids, active_viewport),
+                    |input| run_empty_pass(&ctx, input),
+                    BatchSize::SmallInput,
+                );
+            });
+        }
+
+        let all_viewports = viewport_ids(32);
+        let retained_viewports = all_viewports[..16].to_vec();
+        group.bench_function("membership_change/32_to_16", |b| {
+            b.iter_batched(
+                || {
+                    let ctx = populate_viewport_memory(&all_viewports);
+                    retain_viewports_from_root(&ctx, &all_viewports, &retained_viewports);
+                    let active_viewport = *retained_viewports
+                        .last()
+                        .expect("retained viewport list is non-empty");
+                    let input = viewport_input(&retained_viewports, active_viewport);
+                    (ctx, input)
+                },
+                |(ctx, input)| run_empty_pass(&ctx, input),
+                BatchSize::SmallInput,
+            );
+        });
+        group.finish();
     }
 
     {

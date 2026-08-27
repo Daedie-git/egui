@@ -93,6 +93,19 @@ ron = { workspace = true, optional = true }
 serde = { workspace = true, optional = true, features = ["derive", "rc"] }
 
 
+[dev-dependencies]
+criterion.workspace = true
+mimalloc.workspace = true
+
+[[bench]]
+name = "painter"
+harness = false
+
+[[bench]]
+name = "pointer_button_summary"
+harness = false
+
+
 # web:
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # For `DroppedFile`, which hands web apps a file handle instead of its contents.

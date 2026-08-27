@@ -1,0 +1,104 @@
+# Fury GUI Optimization Experiments
+
+## Baseline and commit structure
+
+All experiments are based on commit `34b39d564`. The benchmark-only baseline is kept separate from production changes. No benchmark result should be attributed to an optimization unless both the baseline and candidate are measured from clean release builds with the same toolchain and host configuration.
+
+Use one commit per experiment after the benchmark baseline:
+
+1. benchmark and methodology baseline;
+2. pointer-button summary implementation;
+3. atom-layout implementation;
+4. painter submission implementation;
+5. viewport-memory pruning implementation;
+6. tessellation reservation implementation.
+
+Each implementation commit should contain only its production change and any directly required tests. Record measurements before moving to the next commit so experiments can be compared independently against `34b39d564` plus the benchmark baseline. Do not combine experimental implementations in a reported result.
+
+## Methodology
+
+- Build and run benchmarks with `--release` through Criterion.
+- Use the same Rust toolchain, CPU governor, power mode, allocator, feature set, and background workload for baseline and candidate runs.
+- Run a short smoke invocation before collecting results, then collect at least three full samples for each side.
+- Compare matching Criterion benchmark IDs. Retain Criterion estimates and change statistics rather than reporting only a single timing.
+- Treat setup, input construction, state reset, and fixture cloning as fixture work where the benchmark permits; time only the operation named by the benchmark.
+- Check fixtures with assertions where practical, especially processed input summaries and populated per-viewport memory.
+- Reject a result if warnings, thermal throttling, unrelated worktree changes, or a changed dependency/toolchain could explain it.
+- Confirm behavior with focused tests in the implementation commit; benchmarks are not correctness tests.
+
+## Benchmark commands and names
+
+### Pointer-button summaries
+
+```text
+cargo bench -p egui --bench pointer_button_summary
+```
+
+Criterion IDs:
+
+- `pointer_button_summary/idle`
+- `pointer_button_summary/event_heavy_258`
+
+### Atom layout and viewport memory
+
+```text
+cargo bench -p egui_demo_lib --bench benchmark -- atom_layout
+cargo bench -p egui_demo_lib --bench benchmark -- viewport_memory_pruning
+```
+
+Criterion IDs:
+
+- `atom_layout/text_atoms/one`
+- `atom_layout/text_atoms/two`
+- `atom_layout/text_atoms/four`
+- `atom_layout/prelaid_galleys/one`
+- `atom_layout/prelaid_galleys/four`
+- `viewport_memory_pruning/stable/1`
+- `viewport_memory_pruning/stable/32`
+- `viewport_memory_pruning/membership_change/32_to_16`
+
+### Painter submission
+
+```text
+cargo bench -p egui --bench painter
+```
+
+For counts `32`, `256`, and `4096`, Criterion IDs are:
+
+- `painter_submission/<count>/repeated_add`
+- `painter_submission/<count>/extend`
+- `painter_submission/<count>/graphics_mut_paint_list_add`
+
+### Tessellation reservation
+
+```text
+cargo bench -p epaint --bench benchmark -- tessellate_shape_reservation
+```
+
+Criterion IDs:
+
+- `tessellate_shape_reservation/homogeneous_simple/32`
+- `tessellate_shape_reservation/homogeneous_simple/256`
+- `tessellate_shape_reservation/homogeneous_simple/4096`
+- `tessellate_shape_reservation/heterogeneous_failed_prepass/32`
+- `tessellate_shape_reservation/heterogeneous_failed_prepass/256`
+
+## Pending experiment 1: pointer-button summaries
+
+Compare the baseline event scans used by the pointer summary queries with a per-frame summary populated while `Context` processes input. Preserve all short press/release/click semantics. Measure both an idle processed frame and a processed frame with a long pointer-event history; query timing must not include event construction or context processing.
+
+## Pending experiment 2: atom layout
+
+Investigate avoiding avoidable allocation and bookkeeping in `AtomLayout` for the common one-, two-, and four-atom paths. Compare ordinary text atoms and prelaid galleys to distinguish text layout cost from atom container/layout overhead. Preserve atom order, growth, shrinking, alignment, intrinsic sizing, and nested layout behavior.
+
+## Pending experiment 3: painter submission
+
+Compare repeated `Painter::add`, the existing `Painter::extend`, and one scoped `Context::graphics_mut` operation that calls `PaintList::add`. Use the baseline to evaluate lock amortization and any bulk API design without changing clipping, opacity/fade transforms, returned shape indices, or layer ordering.
+
+## Pending experiment 4: viewport-memory pruning
+
+Investigate reducing repeated membership checks while retaining per-viewport interaction, area, and popup state. Measure stable one-viewport and many-viewport membership separately from a membership-changing pass. Ensure setup creates actual window/area state for each viewport before measuring pruning, and preserve root-viewport and removed-viewport semantics.
+
+## Pending experiment 5: tessellation reservation
+
+Evaluate reserving output primitive capacity before tessellation. Homogeneous simple-shape workloads cover predictable output at 32, 256, and 4096 shapes; heterogeneous nested workloads cover cases where a prepass cannot cheaply or reliably predict batching. Any prepass must remain bounded, avoid duplicating expensive tessellation work, and preserve clip/texture/callback primitive boundaries.
