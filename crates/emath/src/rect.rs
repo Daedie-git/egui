@@ -19,7 +19,7 @@ use core::ops::{BitOr, BitOrAssign};
 /// [`Rect::ZERO`] may seem reasonable, but when used as a bounding box, [`Rect::NOTHING`]
 /// is a better default - so be explicit instead!
 #[repr(C)]
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
 #[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
 pub struct Rect {
@@ -28,6 +28,17 @@ pub struct Rect {
 
     /// The other corner, opposing [`Self::min`]. Usually the right bottom one.
     pub max: Pos2,
+}
+
+impl PartialEq for Rect {
+    #[inline]
+    #[expect(clippy::needless_bitwise_bool)] // Eager comparisons let LLVM vectorize this hot equality operation.
+    fn eq(&self, other: &Self) -> bool {
+        (self.min.x == other.min.x)
+            & (self.min.y == other.min.y)
+            & (self.max.x == other.max.x)
+            & (self.max.y == other.max.y)
+    }
 }
 
 impl Rect {
@@ -836,6 +847,25 @@ mod tests {
         assert_eq!(r.distance_sq_to_pos(pos2(15.0, 5.0)), 25.0); // above
         assert_eq!(r.distance_sq_to_pos(pos2(15.0, 25.0)), 25.0); // below
         assert_eq!(r.distance_sq_to_pos(pos2(25.0, 5.0)), 50.0); // right and above
+    }
+
+    #[test]
+    fn equality_checks_all_components() {
+        let rect = Rect::from_min_max(pos2(-2.0, 3.0), pos2(5.0, 7.0));
+        assert_eq!(rect, rect);
+        assert_ne!(rect, Rect::from_min_max(pos2(-1.0, 3.0), pos2(5.0, 7.0)));
+        assert_ne!(rect, Rect::from_min_max(pos2(-2.0, 4.0), pos2(5.0, 7.0)));
+        assert_ne!(rect, Rect::from_min_max(pos2(-2.0, 3.0), pos2(6.0, 7.0)));
+        assert_ne!(rect, Rect::from_min_max(pos2(-2.0, 3.0), pos2(5.0, 8.0)));
+
+        assert_eq!(
+            Rect::from_min_max(pos2(-0.0, 0.0), pos2(1.0, 1.0)),
+            Rect::from_min_max(pos2(0.0, -0.0), pos2(1.0, 1.0))
+        );
+        assert_ne!(
+            Rect::from_min_max(pos2(f32::NAN, 0.0), pos2(1.0, 1.0)),
+            Rect::from_min_max(pos2(f32::NAN, 0.0), pos2(1.0, 1.0))
+        );
     }
 
     #[test]
