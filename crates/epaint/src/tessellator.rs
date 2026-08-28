@@ -1311,6 +1311,16 @@ pub struct Tessellator {
     scratchpad_path: Path,
 }
 
+#[inline]
+fn translated_rect_intersects_y(rect: Rect, translation: Vec2, clip_rect: Rect) -> bool {
+    // Keep the operation order in sync with `Rect::translate`. Reassociating this as
+    // `(rect.bottom() + row_y) < (clip_top - galley_y)` can round in the wrong direction
+    // and incorrectly cull a row that touches the clip rectangle.
+    let translated_top = rect.top() + translation.y;
+    let translated_bottom = translated_top + rect.height();
+    clip_rect.top() <= translated_bottom && translated_top <= clip_rect.bottom()
+}
+
 impl Tessellator {
     /// Create a new [`Tessellator`].
     ///
@@ -2028,8 +2038,65 @@ impl Tessellator {
             1.0 / self.font_tex_size[1] as f32,
         );
 
-        let rotator = Rot2::from_angle(*angle);
+        if override_text_color.is_none() && *opacity_factor >= 1.0 && *angle == 0.0 {
+            for row in &galley.rows {
+                if row.visuals.mesh.is_empty() {
+                    continue;
+                }
 
+                let final_row_pos = galley_pos + row.pos.to_vec2();
+                if self.options.coarse_tessellation_culling
+                    && !translated_rect_intersects_y(
+                        row.visuals.mesh_bounds,
+                        final_row_pos.to_vec2(),
+                        self.clip_rect,
+                    )
+                {
+                    continue;
+                }
+
+                let row_rect = row.visuals.mesh_bounds.translate(final_row_pos.to_vec2());
+                if self.options.coarse_tessellation_culling && !self.clip_rect.intersects(row_rect)
+                {
+                    continue;
+                }
+
+                let index_offset = out.vertices.len() as u32;
+                out.indices.extend(
+                    row.visuals
+                        .mesh
+                        .indices
+                        .iter()
+                        .map(|index| index + index_offset),
+                );
+                out.vertices
+                    .extend(row.visuals.mesh.vertices.iter().map(|vertex| {
+                        let Vertex { pos, uv, mut color } = *vertex;
+                        if color == Color32::PLACEHOLDER {
+                            color = *fallback_color;
+                        }
+
+                        debug_assert!(color != Color32::PLACEHOLDER, "A placeholder color made it to the tessellator. You forgot to set a fallback color.");
+
+                        Vertex {
+                            pos: final_row_pos + pos.to_vec2(),
+                            uv: (uv.to_vec2() * uv_normalizer).to_pos2(),
+                            color,
+                        }
+                    }));
+
+                if *underline != Stroke::NONE {
+                    self.tessellate_line_segment(
+                        [row_rect.left_bottom(), row_rect.right_bottom()],
+                        *underline,
+                        out,
+                    );
+                }
+            }
+            return;
+        }
+
+        let rotator = Rot2::from_angle(*angle);
         for row in &galley.rows {
             if row.visuals.mesh.is_empty() {
                 continue;
@@ -2369,6 +2436,25 @@ fn test_tessellator() {
         .tessellate_shapes(clipped_shapes);
 
     assert_eq!(primitives.len(), 2);
+}
+
+#[test]
+fn text_row_y_culling_matches_rect_translation_rounding() {
+    // These values reproduce a case where reassociating the translation causes a false cull:
+    // `bottom + row_y < clip_top - galley_y`, even though the translated rect touches the clip.
+    let galley_y = -0.142_562_57_f32;
+    let row_y = 0.256_328_05_f32;
+    let row_bounds = Rect::from_min_max(pos2(0.0, -17.645_987), pos2(1.0, -12.887_094_5));
+    let clip_rect = Rect::from_min_max(pos2(-1.0, -12.773_329), pos2(2.0, 100.0));
+    let translation = vec2(0.0, galley_y + row_y);
+
+    assert!(row_bounds.bottom() + row_y < clip_rect.top() - galley_y);
+    assert!(clip_rect.intersects(row_bounds.translate(translation)));
+    assert!(translated_rect_intersects_y(
+        row_bounds,
+        translation,
+        clip_rect
+    ));
 }
 
 #[test]
