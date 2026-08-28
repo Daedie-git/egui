@@ -1,10 +1,11 @@
-use core::fmt::Write as _;
+use core::{fmt::Write as _, hint::black_box};
+use std::sync::Arc;
 
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 
 use egui::epaint::TextShape;
 use egui::load::SizedTexture;
-use egui::{Button, Id, RichText, TextureId, Ui, UiBuilder, Vec2};
+use egui::{Button, Id, Rect, RichText, TextureId, Ui, UiBuilder, Vec2, pos2};
 use egui_demo_lib::LOREM_IPSUM_LONG;
 use rand::RngExt as _;
 
@@ -244,13 +245,41 @@ pub fn criterion_benchmark(c: &mut Criterion) {
             prepared_discs,
         );
         let mut mesh = egui::epaint::Mesh::default();
-        let text_shape = TextShape::new(egui::Pos2::ZERO, galley, text_color);
-        c.bench_function("tessellate_text", |b| {
-            b.iter(|| {
-                tessellator.tessellate_text(&text_shape, &mut mesh);
-                mesh.clear();
+        let default_text = TextShape::new(egui::Pos2::ZERO, Arc::clone(&galley), text_color);
+        let text_variants = [
+            ("common_visible", default_text.clone(), Rect::EVERYTHING),
+            (
+                "common_mostly_clipped",
+                default_text.clone(),
+                Rect::from_min_max(pos2(-10.0, -10.0), pos2(wrap_width + 10.0, 30.0)),
+            ),
+            (
+                "override_color",
+                default_text
+                    .clone()
+                    .with_override_text_color(egui::Color32::LIGHT_BLUE),
+                Rect::EVERYTHING,
+            ),
+            (
+                "partial_opacity",
+                default_text.clone().with_opacity_factor(0.625),
+                Rect::EVERYTHING,
+            ),
+            ("rotated", default_text.with_angle(0.125), Rect::EVERYTHING),
+        ];
+
+        let mut group = c.benchmark_group("tessellate_text_paths");
+        for (name, text_shape, clip_rect) in text_variants {
+            tessellator.set_clip_rect(clip_rect);
+            group.bench_function(name, |b| {
+                b.iter(|| {
+                    tessellator.tessellate_text(black_box(&text_shape), &mut mesh);
+                    black_box(mesh.vertices.len());
+                    mesh.clear();
+                });
             });
-        });
+        }
+        group.finish();
     }
 }
 
