@@ -1,4 +1,4 @@
-use criterion::{Criterion, criterion_group, criterion_main};
+use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 
 use epaint::{
     ClippedShape, Color32, Mesh, PathStroke, Pos2, Rect, Shape, Stroke, TessellationOptions,
@@ -233,6 +233,55 @@ fn thin_large_line_uv(c: &mut Criterion) {
     });
 }
 
+#[inline(never)]
+fn count_equal_rects(reference: Rect, candidates: &[Rect]) -> usize {
+    candidates
+        .iter()
+        .filter(|candidate| reference == **candidate)
+        .count()
+}
+
+fn rect_equality_workloads(c: &mut Criterion) {
+    const COUNT: usize = 4096;
+    let reference = Rect::from_min_max(pos2(-17.0, 3.0), pos2(101.0, 211.0));
+    let equal = vec![reference; COUNT];
+    let first_component_mismatch =
+        vec![Rect::from_min_max(pos2(-16.0, 3.0), pos2(101.0, 211.0)); COUNT];
+    let last_component_mismatch =
+        vec![Rect::from_min_max(pos2(-17.0, 3.0), pos2(101.0, 212.0)); COUNT];
+    let mixed = (0..COUNT)
+        .map(|index| match index % 4 {
+            0 | 2 => reference,
+            1 => first_component_mismatch[0],
+            _ => last_component_mismatch[0],
+        })
+        .collect::<Vec<_>>();
+
+    let mut group = c.benchmark_group("rect_equality");
+    group.throughput(Throughput::Elements(COUNT as u64));
+    for (name, candidates, expected) in [
+        ("equal", equal, COUNT),
+        ("first_component_mismatch", first_component_mismatch, 0),
+        ("last_component_mismatch", last_component_mismatch, 0),
+        ("mixed", mixed, COUNT / 2),
+    ] {
+        assert_eq!(
+            count_equal_rects(reference, &candidates),
+            expected,
+            "the rectangle fixture should contain its declared number of matches"
+        );
+        group.bench_function(name, |b| {
+            b.iter(|| {
+                black_box(count_equal_rects(
+                    black_box(reference),
+                    black_box(&candidates),
+                ))
+            });
+        });
+    }
+    group.finish();
+}
+
 fn rgba_values() -> [[u8; 4]; 1000] {
     core::array::from_fn(|i| [5, 7, 11, 13].map(|m| (i * m) as u8))
 }
@@ -286,6 +335,7 @@ criterion_group!(
     thick_large_line_uv,
     thin_line_uv,
     thin_large_line_uv,
+    rect_equality_workloads,
     from_rgba_unmultiplied_0,
     from_rgba_unmultiplied_other,
     from_rgba_unmultiplied_255,
